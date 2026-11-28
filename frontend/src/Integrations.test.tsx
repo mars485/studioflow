@@ -17,7 +17,7 @@ beforeEach(() => {
     if (options.method === 'POST') {
       if (fail) return response({detail: 'Ошибка интеграции'}, 503);
       const data = JSON.parse(String(options.body));
-      const row = {id: 't1', name: data.name, hint: '…secret', pipeline_id: 'p1', expires_at: '2027-01-01T10:00:00Z', revoked_at: null, created_at: '', last_used_at: null, scope: 'leads:create'};
+      const row = {id: 't1', name: data.name, hint: '…secret', pipeline_id: 'p1', expires_at: '2027-01-01T10:00:00Z', revoked_at: null, created_at: '', last_used_at: null, scopes: ['leads:create']};
       rows.push(row); return response({...row, token: 'sf_lead_one_time_secret'}, 201);
     }
     if (url.includes('/integration-tokens?')) return response(rows);

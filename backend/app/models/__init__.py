@@ -5,7 +5,7 @@ from app.models.finance import Act, FinanceCounter, Invoice, InvoicePayment, Org
 from app.models.notifications import Notification
 from app.models.project_work import ProjectWorkStage
 from app.models.project_templates import ProjectTemplate
-from app.models.integrations import IncomingLead, IntegrationToken
+from app.models.integrations import IncomingLead, IntegrationToken, IntegrationTokenAudit
 from app.models.task_time import TaskTimeEntry
 from app.models.task_recurrence import TaskRecurrence
 from app.models.webhooks import WebhookDelivery, WebhookSubscription
@@ -15,4 +15,4 @@ __all__ = ["User", "Workspace", "WorkspaceMember", "Client", "Contact", "Contact
            "TaskReminder", "FollowUpCompletion", "DealTag", "DealTagLink", "DealWatcher", "DealContact", "DealAttachment", "DealCustomValue",
            "Task", "TaskStatus", "TaskChecklistItem", "TaskWatcher", "Project", "ProjectStage", "ProjectMember", "ProjectContact", "ProjectEvent",
            "Organization", "FinanceCounter", "Invoice", "InvoicePayment", "Act", "DealAttachmentContent", "Notification", "ProjectWorkStage", "ProjectTemplate",
-           "IntegrationToken", "IncomingLead", "TaskTimeEntry", "TaskRecurrence", "WebhookSubscription", "WebhookDelivery", "DealAudit"]
+           "IntegrationToken", "IntegrationTokenAudit", "IncomingLead", "TaskTimeEntry", "TaskRecurrence", "WebhookSubscription", "WebhookDelivery", "DealAudit"]

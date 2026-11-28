@@ -3,7 +3,7 @@ import {errorText, request, type Pipeline, type Workspace} from './api';
 import Webhooks from './Webhooks';
 
 type Token = {id: string; name: string; hint: string; pipeline_id: string | null; expires_at: string; revoked_at: string | null;
-  created_at: string; last_used_at: string | null; scope: 'leads:create'};
+  created_at: string; last_used_at: string | null; scopes: ('leads:create' | 'crm:read')[]};
 type Receipt = {id: string; request_key: string; client_id: string | null; deal_id: string | null; created_at: string; deal_title: string | null};
 
 function WorkspaceIntegrations({workspaceId, onOpenDeal}: {workspaceId: string; onOpenDeal: (workspaceId: string, dealId: string) => void}) {
@@ -22,6 +22,7 @@ function WorkspaceIntegrations({workspaceId, onOpenDeal}: {workspaceId: string; 
   const [pipelineId, setPipelineId] = useState('');
   const [days, setDays] = useState('90');
   const [secret, setSecret] = useState('');
+  const [readOnly, setReadOnly] = useState(false);
   useEffect(() => {
     const controller = new AbortController(); setLoading(true); setError(''); setTokens([]); setLeads([]);
     Promise.all([request<Token[]>(`${base}/integration-tokens?limit=50&offset=${tokenOffset}`, 'GET', undefined, controller.signal),
@@ -41,14 +42,14 @@ function WorkspaceIntegrations({workspaceId, onOpenDeal}: {workspaceId: string; 
   const create = (event: FormEvent) => {
     event.preventDefault();
     void run(async () => {
-      const row = await request<Token & {token: string}>(`${base}/integration-tokens`, 'POST', {name: name.trim(), pipeline_id: pipelineId || null, expires_days: Number(days)});
-      setSecret(row.token); setName(''); setTokenOffset(0);
+      const row = await request<Token & {token: string}>(`${base}/integration-tokens`, 'POST', {name: name.trim(), pipeline_id: pipelineId || null, expires_days: Number(days), scopes: readOnly ? ['crm:read'] : ['leads:create']});
+      setSecret(row.token); setName(''); setReadOnly(false); setTokenOffset(0);
     });
   };
   return <>
     <p className="muted">Только сервер сайта или n8n. Не помещайте токен в браузерный JavaScript, URL, Git и публичные логи. Внешние системы автоматически не подключаются. Права автора и доступность воронки проверяются при каждой заявке.</p>
     {secret && <section className="card settingsCard" aria-label="Новый секрет интеграции"><h2>Сохраните токен сейчас</h2>
-      <p>Повторно получить его нельзя. Он даёт только создание входящих заявок.</p>
+      <p>Повторно получить его нельзя. Сферы действия: {readOnly ? 'crm:read — только чтение сделок, клиентов и контактов' : 'leads:create — только создание входящих заявок'}.</p>
       <label>Новый API-токен<textarea readOnly value={secret} onFocus={e => e.currentTarget.select()}/></label>
       <button onClick={() => setSecret('')}>Скрыть секрет</button>
     </section>}
@@ -57,14 +58,15 @@ function WorkspaceIntegrations({workspaceId, onOpenDeal}: {workspaceId: string; 
         <label>Название интеграции<input required maxLength={255} value={name} onChange={e => setName(e.target.value)}/></label>
         <label>Воронка интеграции<select value={pipelineId} onChange={e => setPipelineId(e.target.value)}><option value="">Основная активная</option>{pipelines.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}</select></label>
         <label>Срок токена, дней<input type="number" required min="1" max="365" value={days} onChange={e => setDays(e.target.value)}/></label>
-        <button disabled={!name.trim() || !pipelines.length}>Создать интеграционный токен</button>
+        <label><input type="checkbox" checked={readOnly} onChange={e => setReadOnly(e.target.checked)}/> Только чтение CRM (для MCP и отчётов)</label>
+        <button disabled={!name.trim() || !pipelines.length}>{readOnly ? 'Создать токен чтения' : 'Создать интеграционный токен'}</button>
       </fieldset></form>
     </section>
     <div className="integrationActions"><button disabled={busy || loading} onClick={() => setRetry(n => n + 1)}>Обновить интеграции</button></div>
     {loading ? <p role="status">Загрузка интеграций…</p> : <>
-      <section className="card settingsCard"><h2>Токены · только leads:create</h2>
+      <section className="card settingsCard"><h2>API-токены</h2>
         {!tokens.length ? <p className="muted">Токенов пока нет.</p> : <ul className="plainList">{tokens.map(row => <li key={row.id}>
-          <div><strong>{row.name}</strong> · {row.hint}<p>Воронка: {pipelines.find(p => p.id === row.pipeline_id)?.name || 'Недоступна'} · До {new Date(row.expires_at).toLocaleString('ru-RU')}</p>
+          <div><strong>{row.name}</strong> · {row.hint} · {row.scopes.join(', ')}<p>Воронка: {pipelines.find(p => p.id === row.pipeline_id)?.name || 'Недоступна'} · До {new Date(row.expires_at).toLocaleString('ru-RU')}</p>
             <p>{row.revoked_at ? 'Отозван' : new Date(row.expires_at) <= new Date() ? 'Истёк' : 'Не отозван'} · Последний приём: {row.last_used_at ? new Date(row.last_used_at).toLocaleString('ru-RU') : '—'}</p></div>
           {!row.revoked_at && <button disabled={busy} onClick={() => {if (window.confirm(`Отозвать токен «${row.name}»?`)) void run(async () => {await request(`${base}/integration-tokens/${row.id}/revoke`, 'POST'); setSecret('');});}}>Отозвать токен {row.name}</button>}
         </li>)}</ul>}
