@@ -31,14 +31,19 @@ def integration_actor_name(token: IntegrationToken) -> str:
 async def _machine_ip_budget(db: AsyncSession, request: Request) -> AuthThrottle | None:
     """Creates (race-free), locks and returns the per-IP fail counter for this request."""
     key = "machine-ip:" + (request.client.host if request.client else "unknown")
+    digest = token_digest(key)
     now = datetime.now(timezone.utc)
-    await db.execute(insert(AuthThrottle).values(key=token_digest(key), attempts=0, window_start=now)
-                     .on_conflict_do_nothing(index_elements=[AuthThrottle.key]))
-    row = (await db.execute(select(AuthThrottle).where(AuthThrottle.key == token_digest(key))
-        .with_for_update())).scalar()
-    if row is not None and row.window_start < now - timedelta(minutes=15):
-        row.attempts, row.window_start = 0, now
-    return row
+    # A concurrent cleanup may delete the row between insert and select; retry until locked.
+    for _ in range(3):
+        await db.execute(insert(AuthThrottle).values(key=digest, attempts=0, window_start=now)
+                         .on_conflict_do_nothing(index_elements=[AuthThrottle.key]))
+        row = (await db.execute(select(AuthThrottle).where(AuthThrottle.key == digest)
+            .with_for_update())).scalar()
+        if row is not None:
+            if row.window_start < now - timedelta(minutes=15):
+                row.attempts, row.window_start = 0, now
+            return row
+    return None
 
 
 async def _spend_machine_budget(db: AsyncSession, budget: AuthThrottle | None, request: Request,

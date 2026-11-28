@@ -186,13 +186,13 @@ def main():
         raise SystemExit(2)
     client = StudioFlowClient(base_url, token)
     handle = make_server(client)
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
+    for raw in sys.stdin.buffer:
         try:
+            line = raw.decode("utf-8").strip()
+            if not line:
+                continue
             message = json.loads(line)
-        except Exception:  # JSONDecodeError, RecursionError и иные ошибки разбора не завершают процесс
+        except Exception:  # UnicodeDecodeError, JSONDecodeError, RecursionError — процесс продолжает работу
             response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
         else:
             try:
