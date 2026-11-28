@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Integer, String, UniqueConstraint, func
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, UniqueConstraint, func
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base
 
@@ -9,6 +9,7 @@ from app.core.database import Base
 class IntegrationToken(Base):
     __tablename__ = "integration_tokens"
     __table_args__ = (
+        CheckConstraint("scopes IN ('[\"leads:create\"]'::jsonb, '[\"crm:read\"]'::jsonb)", name="ck_integration_tokens_scopes"),
         UniqueConstraint("workspace_id", "id", name="uq_integration_tokens_workspace_id"),
         UniqueConstraint("token_hash", name="uq_integration_tokens_hash"),
         ForeignKeyConstraint(["workspace_id", "created_by_user_id"], ["workspace_members.workspace_id", "workspace_members.user_id"], name="fk_integration_tokens_issuer", ondelete="CASCADE"),
@@ -28,6 +29,27 @@ class IntegrationToken(Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     hour_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     hour_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    scopes: Mapped[list] = mapped_column(JSONB, nullable=False, server_default='["leads:create"]')
+
+
+class IntegrationTokenAudit(Base):
+    __tablename__ = "integration_token_audit"
+    __table_args__ = (
+        CheckConstraint("action IN ('CREATED', 'REVOKED', 'AUTH_FAILED', 'USED')", name="ck_integration_token_audit_action"),
+        CheckConstraint("actor_kind IN ('USER', 'INTEGRATION')", name="ck_integration_token_audit_actor"),
+        Index('ix_integration_token_audit_token_time', 'token_id', 'created_at', 'id'),
+        Index('ix_integration_token_audit_workspace_time', 'workspace_id', 'created_at', 'id'),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"))
+    # token_id has no FK on purpose: the journal survives token deletion with the workspace.
+    token_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    actor_kind: Mapped[str] = mapped_column(String(12))
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    actor_name: Mapped[str] = mapped_column(String(255))
+    action: Mapped[str] = mapped_column(String(12))
+    detail: Mapped[dict] = mapped_column(JSONB, server_default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class IncomingLead(Base):

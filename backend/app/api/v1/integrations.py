@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import current_user, workspace_admin
 from app.api.v1.crm import assign_primary_contact, lock_workspace
+from app.api.v1.machine import machine_token, integration_actor_name
 from app.api.v1.schemas import Money, Name, Output
 from app.core.config import settings
 from app.core.database import get_db
@@ -21,7 +22,7 @@ from app.core.http import read_limited_body
 from app.core.security import token_digest
 from app.models import Client, Contact, ContactClient, Deal, DealActivity, Pipeline, PipelineStage, User, Workspace, WorkspaceMember
 from app.models.entities import StageType
-from app.models.integrations import IncomingLead, IntegrationToken
+from app.models.integrations import IncomingLead, IntegrationToken, IntegrationTokenAudit as TokenAudit
 from app.services.webhooks import emit_event
 from app.services.audit import audit_deal
 
@@ -34,6 +35,14 @@ class TokenCreate(BaseModel):
     name: Name
     pipeline_id: UUID | None = None
     expires_days: int = Field(default=90, ge=1, le=365)
+    scopes: list[Literal["leads:create", "crm:read"]] = Field(default=["leads:create"], min_length=1, max_length=1)
+
+    @field_validator("scopes")
+    @classmethod
+    def single_scope(cls, value):
+        # Read and lead quotas, prefixes and revocation workflows are separate by design;
+        # one token carries exactly one scope so a leak cannot broaden its own reach.
+        return value
 
 
 class TokenOut(Output):
@@ -45,7 +54,7 @@ class TokenOut(Output):
     revoked_at: datetime | None
     created_at: datetime
     last_used_at: datetime | None
-    scope: Literal["leads:create"] = "leads:create"
+    scopes: list[Literal["leads:create", "crm:read"]]
 
 
 class TokenSecret(TokenOut):
@@ -111,10 +120,16 @@ async def create_token(data: TokenCreate, workspace_id: UUID = Depends(workspace
     pipeline = await db.scalar(query.order_by(Pipeline.is_default.desc(), Pipeline.id).limit(1))
     if pipeline is None:
         raise HTTPException(422, "Выберите активную воронку этой студии")
-    secret = "sf_lead_" + secrets.token_urlsafe(32)
+    prefix = "sf_lead_" if data.scopes == ["leads:create"] else "sf_tok_"
+    secret = prefix + secrets.token_urlsafe(32)
     row = IntegrationToken(workspace_id=workspace_id, name=data.name, pipeline_id=pipeline.id,
-        created_by_user_id=user.id, token_hash=token_digest(secret), hint="…" + secret[-6:], expires_at=now + timedelta(days=data.expires_days))
+        created_by_user_id=user.id, token_hash=token_digest(secret), hint="…" + secret[-6:],
+        expires_at=now + timedelta(days=data.expires_days), scopes=data.scopes)
     db.add(row)
+    await db.flush()
+    db.add(TokenAudit(workspace_id=workspace_id, token_id=row.id, actor_kind="USER", actor_id=user.id,
+        actor_name=" ".join(filter(None, (user.first_name, user.last_name)))[:255], action="CREATED",
+        detail={"scopes": data.scopes, "expires_at": row.expires_at.isoformat()}))
     await db.commit()
     await db.refresh(row)
     return TokenSecret(**TokenOut.model_validate(row).model_dump(), token=secret)
@@ -127,30 +142,21 @@ async def revoke_token(token_id: UUID, workspace_id: UUID = Depends(workspace_ad
     row = await db.scalar(select(IntegrationToken).where(IntegrationToken.workspace_id == workspace_id, IntegrationToken.id == token_id).with_for_update())
     if row is None:
         raise HTTPException(404, "Токен не найден")
+    newly_revoked = row.revoked_at is None
     row.revoked_at = row.revoked_at or datetime.now(timezone.utc)
+    if newly_revoked:
+        db.add(TokenAudit(workspace_id=workspace_id, token_id=row.id, actor_kind="USER", actor_id=user.id,
+            actor_name=" ".join(filter(None, (user.first_name, user.last_name)))[:255], action="REVOKED", detail={}))
     await db.commit()
     await db.refresh(row)
     return row
 
 
-async def lead_token(credentials: HTTPAuthorizationCredentials | None = Depends(bearer), db: AsyncSession = Depends(get_db)) -> IntegrationToken:
-    invalid = HTTPException(401, "Интеграционный токен недействителен", headers={"WWW-Authenticate": "Bearer"})
-    if credentials is None or not credentials.credentials.startswith("sf_lead_") or len(credentials.credentials) > 128:
-        raise invalid
-    digest = token_digest(credentials.credentials)
-    workspace_id = await db.scalar(select(IntegrationToken.workspace_id).where(IntegrationToken.token_hash == digest))
-    if workspace_id is None:
-        raise invalid
-    await lock_workspace(db, workspace_id)
-    row = await db.scalar(select(IntegrationToken).join(WorkspaceMember,
-        (WorkspaceMember.workspace_id == IntegrationToken.workspace_id) & (WorkspaceMember.user_id == IntegrationToken.created_by_user_id))
-        .join(User, User.id == WorkspaceMember.user_id).where(IntegrationToken.token_hash == digest,
-            IntegrationToken.revoked_at.is_(None), IntegrationToken.expires_at > datetime.now(timezone.utc),
-            User.is_active.is_(True), WorkspaceMember.role.in_(["OWNER", "ADMIN"]))
-        .with_for_update(of=IntegrationToken).execution_options(populate_existing=True))
-    if row is None:
-        raise invalid
-    return row
+async def lead_token(credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+                     db: AsyncSession = Depends(get_db), request: Request = None) -> IntegrationToken:
+    if request is None:  # прямой вызов из тестов без middleware
+        request = Request({"type": "http", "client": None, "headers": []})
+    return await machine_token("leads:create", request, credentials, db)
 
 
 @router.post("/integrations/leads", response_model=LeadOut, status_code=201,
@@ -212,6 +218,9 @@ async def incoming_lead(request: Request, response: Response, token: Integration
     db.add(receipt)
     token.hour_count += 1
     token.last_used_at = now
+    db.add(TokenAudit(workspace_id=token.workspace_id, token_id=token.id,
+        actor_kind="INTEGRATION", actor_id=token.created_by_user_id,
+        actor_name=integration_actor_name(token), action="USED", detail={"path": "/api/v1/integrations/leads"}))
     await db.commit()
     await db.refresh(receipt)
     return receipt

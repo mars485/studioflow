@@ -96,6 +96,7 @@
   margin: 0;
   padding: 0;
   accent-color: var(--itg-accent);
+  background: var(--itg-canvas);
   flex: 0 0 auto;
 }
 .itgTheme :where(input[type=color]) { min-height: 40px; padding: 4px; }

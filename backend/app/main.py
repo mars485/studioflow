@@ -8,6 +8,7 @@ from app.api.v1.notifications import router as notifications_router
 from app.api.v1.project_work import router as project_work_router
 from app.api.v1.project_templates import router as project_templates_router
 from app.api.v1.integrations import router as integrations_router
+from app.api.v1.machine import router as machine_router
 from app.api.v1.task_time import router as task_time_router
 from app.api.v1.task_recurrence import router as task_recurrence_router
 from app.api.v1.webhooks import router as webhooks_router
@@ -31,6 +32,7 @@ app.include_router(notifications_router, prefix="/api/v1")
 app.include_router(project_work_router, prefix="/api/v1")
 app.include_router(project_templates_router, prefix="/api/v1")
 app.include_router(integrations_router, prefix="/api/v1")
+app.include_router(machine_router, prefix="/api/v1")
 app.include_router(task_time_router, prefix="/api/v1")
 app.include_router(task_recurrence_router, prefix="/api/v1")
 app.include_router(webhooks_router, prefix="/api/v1")

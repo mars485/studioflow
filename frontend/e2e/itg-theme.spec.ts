@@ -294,7 +294,7 @@ test('integration refresh clears the next card and notification checkbox aligns 
   await nav.getByRole('button', {name: 'Интеграции', exact: true}).click();
   const refresh = page.getByRole('button', {name: 'Обновить интеграции', exact: true});
   await expect(refresh).toBeEnabled();
-  const nextCard = page.locator('.settingsCard').filter({has: page.getByRole('heading', {name: 'Токены · только leads:create', exact: true})});
+  const nextCard = page.locator('.settingsCard').filter({has: page.getByRole('heading', {name: 'API-токены', exact: true})});
   const buttonBox = await refresh.boundingBox(), cardBox = await nextCard.boundingBox();
   expect(cardBox!.y - buttonBox!.y - buttonBox!.height).toBeGreaterThanOrEqual(20);
   await nav.getByRole('button', {name: 'Уведомления', exact: true}).click();
