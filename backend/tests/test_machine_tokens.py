@@ -37,11 +37,15 @@ async def test_read_token_scoped_to_own_workspace(crm):
     token = await issue(crm, ["crm:read"])
     assert token["scopes"] == ["crm:read"] and token["token"].startswith("sf_tok_")
     async with machine_client(token["token"]) as machine:
+        # A deal exists in the foreign workspace and must stay invisible.
+        from app.models import Deal as DealModel
+        foreign_deal = DealModel(workspace_id=crm["spaces"][1].id, title="Чужая сделка",
+            client_id=crm["clients"][1].id, pipeline_id=crm["pipelines"][1].id, stage_id=crm["stages"][1].id)
+        crm["db"].add(foreign_deal)
+        await crm["db"].commit()
         deals = await machine.get("/api/v1/machine/deals")
         assert deals.status_code == 200, deals.text
-        assert deals.json() == []
-        other_deal = (await http.get(f'/api/v1/workspaces/{crm["spaces"][1].id}/deals')).json()
-        assert len(other_deal) == 0 or True
+        assert [row["id"] for row in deals.json()] == []
         clients = await machine.get("/api/v1/machine/clients?search=Client 0")
         assert clients.status_code == 200 and len(clients.json()) == 1
         assert clients.json()[0]["name"] == "Client 0"
@@ -49,8 +53,8 @@ async def test_read_token_scoped_to_own_workspace(crm):
         assert contacts.status_code == 200
         summary = await machine.get("/api/v1/machine/summary")
         assert summary.status_code == 200 and summary.json()["clients"] == 1
-        # Foreign workspace objects are invisible even by direct id.
-        foreign = await machine.get("/api/v1/machine/deals/" + str(uuid4()))
+        # Foreign workspace objects are invisible even by their real ids.
+        foreign = await machine.get("/api/v1/machine/deals/" + str(foreign_deal.id))
         assert foreign.status_code == 404
     stored = await crm["db"].get(IntegrationToken, __import__("uuid").UUID(token["id"]))
     assert stored.last_used_at is not None
@@ -128,15 +132,15 @@ async def test_machine_read_rate_limit_per_token(crm, monkeypatch):
 
 
 async def test_token_scopes_are_persisted_and_listed(crm):
-    token = await issue(crm, ["crm:read", "leads:create"])
-    assert token["scopes"] == ["crm:read", "leads:create"]
+    token = await issue(crm, ["crm:read"])
+    assert token["scopes"] == ["crm:read"]
     listed = (await crm["http"].get(crm["base"] + "/integration-tokens")).json()
-    assert listed[0]["scopes"] == ["crm:read", "leads:create"]
-    # Duplicate scopes are normalized, empty scopes rejected.
-    response = await crm["http"].post(crm["base"] + "/integration-tokens", json={
-        "name": "Дубли", "pipeline_id": str(crm["pipelines"][0].id), "scopes": ["crm:read", "crm:read"]})
-    assert response.status_code == 201
-    assert response.json()["scopes"] == ["crm:read"]
+    assert listed[0]["scopes"] == ["crm:read"]
+    # Exactly one scope per token: quotas, prefixes and revocation stay independent.
+    for bad in (["crm:read", "crm:read"], ["crm:read", "leads:create"], []):
+        response = await crm["http"].post(crm["base"] + "/integration-tokens", json={
+            "name": "Проверка", "pipeline_id": str(crm["pipelines"][0].id), "scopes": bad})
+        assert response.status_code == 422, bad
     response = await crm["http"].post(crm["base"] + "/integration-tokens", json={
         "name": "Пусто", "pipeline_id": str(crm["pipelines"][0].id), "scopes": []})
     assert response.status_code == 422

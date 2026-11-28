@@ -13,7 +13,9 @@ services:
       timeout: 3s
       retries: 20
   api:
-    build: ./backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
     environment:
       DATABASE_URL: postgresql+asyncpg://studioflow_e2e:local_test_only@db:5432/studioflow_e2e
       ALLOWED_ORIGINS: '["http://frontend:5173"]'

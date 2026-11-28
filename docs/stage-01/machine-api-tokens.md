@@ -4,7 +4,7 @@
 
 ## Модель
 
-`integration_tokens` (существующая таблица) дополнена колонкой `scopes` — JSONB-массив из `leads:create` и/или `crm:read`, не пустой (CHECK `ck_integration_tokens_scopes`).
+`integration_tokens` (существующая таблица) дополнена колонкой `scopes` — ровно один скоуп из `leads:create` или `crm:read` (не пустой, CHECK `ck_integration_tokens_scopes`). Один скоуп на токен — сознательное решение ADR-0002: квоты чтения и приёма заявок независимы, утечка одного токена не расширяет собственные права.
 
 Новый журнал `integration_token_audit`: `CREATED`, `REVOKED`, `AUTH_FAILED` (с причиной `revoked` / `expired` / `scope`), `USED` (путь запроса). `token_id` без FK — история сохраняется после удаления токена; секрет никогда не записывается.
 
@@ -20,7 +20,7 @@
 
 ## Read-only машинный API (`/api/v1/machine/...`)
 
-Требуется `Authorization: Bearer <sf_tok_...>` со scope `crm:read`.
+Требуется `Authorization: Bearer <sf_tok_...>` со scope `crm:read` (методы только `GET`).
 
 | Метод и путь | Назначение |
 | --- | --- |

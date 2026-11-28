@@ -35,12 +35,14 @@ class TokenCreate(BaseModel):
     name: Name
     pipeline_id: UUID | None = None
     expires_days: int = Field(default=90, ge=1, le=365)
-    scopes: list[Literal["leads:create", "crm:read"]] = Field(default=["leads:create"], min_length=1, max_length=4)
+    scopes: list[Literal["leads:create", "crm:read"]] = Field(default=["leads:create"], min_length=1, max_length=1)
 
     @field_validator("scopes")
     @classmethod
-    def unique_scopes(cls, value):
-        return list(dict.fromkeys(value))
+    def single_scope(cls, value):
+        # Read and lead quotas, prefixes and revocation workflows are separate by design;
+        # one token carries exactly one scope so a leak cannot broaden its own reach.
+        return value
 
 
 class TokenOut(Output):

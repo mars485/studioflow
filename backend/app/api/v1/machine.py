@@ -5,6 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import case, func, or_, select
+from sqlalchemy.orm import selectinload
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,6 +22,20 @@ router = APIRouter(tags=["Machine API"])
 bearer = HTTPBearer(auto_error=False)
 
 MACHINE_SCOPES = ("leads:create", "crm:read")
+
+
+def integration_actor_name(token: IntegrationToken) -> str:
+    return ("Интеграция: " + token.name)[:255]
+
+
+async def _machine_ip_attempts(db: AsyncSession, request: Request) -> int:
+    key = "machine-ip:" + (request.client.host if request.client else "unknown")
+    row = (await db.execute(select(AuthThrottle.window_start, AuthThrottle.attempts)
+        .where(AuthThrottle.key == token_digest(key)))).first()
+    window_start, attempts = row if row else (None, 0)
+    if window_start is not None and window_start >= datetime.now(timezone.utc) - timedelta(minutes=15):
+        return attempts
+    return 0
 
 
 async def _throttle_machine_ip(db: AsyncSession, request: Request):
@@ -42,6 +57,10 @@ async def machine_token(scope: Literal["leads:create", "crm:read"], request: Req
                         credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
                         db: AsyncSession = Depends(get_db)) -> IntegrationToken:
     invalid = HTTPException(401, "Машинный токен недействителен", headers={"WWW-Authenticate": "Bearer"})
+    # Exhausted fail budgets are cut off before any locking, audit or DB work.
+    if await _machine_ip_attempts(db, request) > settings.machine_auth_fail_limit:
+        raise HTTPException(429, "Слишком много неудачных попыток. Повторите через 15 минут.",
+                            headers={"Retry-After": "900"})
     secret = credentials.credentials if credentials else ""
     if not secret.startswith(("sf_tok_", "sf_lead_")) or len(secret) > 128:
         await _throttle_machine_ip(db, request)
@@ -63,8 +82,8 @@ async def machine_token(scope: Literal["leads:create", "crm:read"], request: Req
             if ok:
                 return token
             db.add(IntegrationTokenAudit(workspace_id=token.workspace_id, token_id=token.id,
-                actor_kind="INTEGRATION", actor_id=token.created_by_user_id, actor_name="Интеграция: " + token.name,
-                action="AUTH_FAILED", detail={"reason": ("revoked" if token.revoked_at else "expired")
+                actor_kind="INTEGRATION", actor_id=token.created_by_user_id,
+                actor_name=integration_actor_name(token), action="AUTH_FAILED", detail={"reason": ("revoked" if token.revoked_at else "expired")
                     if token.revoked_at or token.expires_at <= now else "scope"}))
             await db.commit()
     await _throttle_machine_ip(db, request)
@@ -83,8 +102,8 @@ async def machine_read_token(request: Request, credentials: HTTPAuthorizationCre
     token.hour_count += 1
     token.last_used_at = now
     db.add(IntegrationTokenAudit(workspace_id=token.workspace_id, token_id=token.id,
-        actor_kind="INTEGRATION", actor_id=token.created_by_user_id, actor_name="Интеграция: " + token.name,
-        action="USED", detail={"path": request.url.path}))
+        actor_kind="INTEGRATION", actor_id=token.created_by_user_id,
+        actor_name=integration_actor_name(token), action="USED", detail={"path": request.url.path}))
     await db.commit()
     await db.refresh(token)
     return token
@@ -93,8 +112,11 @@ async def machine_read_token(request: Request, credentials: HTTPAuthorizationCre
 @router.get("/machine/pipelines", response_model=list[PipelineOut])
 async def machine_pipelines(workspace: IntegrationToken = Depends(machine_read_token),
                             db: AsyncSession = Depends(get_db)):
-    return (await db.scalars(select(Pipeline).where(Pipeline.workspace_id == workspace.workspace_id)
-                             .order_by(Pipeline.is_default.desc(), Pipeline.name))).all()
+    rows = (await db.scalars(select(Pipeline).where(Pipeline.workspace_id == workspace.workspace_id)
+        .options(selectinload(Pipeline.stages)).order_by(Pipeline.is_default.desc(), Pipeline.id))).all()
+    return [PipelineOut(id=pipeline.id, name=pipeline.name, is_default=pipeline.is_default,
+                        is_active=pipeline.is_active, stages=sorted(pipeline.stages, key=lambda s: s.position))
+            for pipeline in rows]
 
 
 @router.get("/machine/deals", response_model=list[DealOut])

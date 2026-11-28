@@ -22,6 +22,19 @@ class StubCRM(BaseHTTPRequestHandler):
             self.send_response(401)
             self.end_headers()
             return
+        if self.path.startswith("/api/v1/machine/deals/"):
+            # A hostile redirect must not carry the Bearer token anywhere.
+            self.send_response(302)
+            self.send_header("Location", "/stolen")
+            self.end_headers()
+            return
+        if self.path.startswith("/api/v1/machine/summary"):
+            body = json.dumps({"detail": "boom"}).encode()
+            self.send_response(500)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         body = json.dumps({"ok": True, "path": self.path, "items": []}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -90,9 +103,18 @@ def test_unknown_tool_is_error(proc):
 
 def test_api_error_is_tool_error_without_token(proc):
     rpc(proc, jsonrpc="2.0", id=6, method="tools/call", params={"name": "studioflow_summary", "arguments": {}})
-    # Токен валиден, но summary запрос пойдёт с тем же Bearer — успех:
     result = response(proc)["result"]
-    assert not result.get("isError")
+    assert result["isError"] and "boom" not in result["content"][0]["text"]
+    assert TOKEN not in json.dumps(result)
+
+
+def test_redirect_never_carries_the_secret(proc):
+    rpc(proc, jsonrpc="2.0", id=7, method="tools/call", params={
+        "name": "studioflow_deal", "arguments": {"deal_id": str(uuid4())}})
+    result = response(proc)
+    assert result["result"]["isError"], result
+    text = json.dumps(result)
+    assert TOKEN not in text and "перенаправление" in result["result"]["content"][0]["text"]
 
 
 def test_invalid_token_never_leaks_secret(stub_url):

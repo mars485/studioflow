@@ -32,6 +32,10 @@ def upgrade():
 
 
 def downgrade():
+    # Tokens that relied on the dropped scopes column would silently regain 'leads:create'
+    # privileges after the next upgrade. Revoke them while the scope is still known.
+    op.execute("UPDATE integration_tokens SET revoked_at = now() "
+               "WHERE revoked_at IS NULL AND scopes::text LIKE '%crm:read%'")
     op.drop_index('ix_integration_token_audit_workspace_time', table_name='integration_token_audit')
     op.drop_index('ix_integration_token_audit_token_time', table_name='integration_token_audit')
     op.drop_table('integration_token_audit')

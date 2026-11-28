@@ -23,6 +23,23 @@ TIMEOUT_SECONDS = 30
 MAX_PAGE = 500
 
 
+def _validate_uuid(value: str, field: str) -> str:
+    import uuid as _uuid
+    try:
+        return str(_uuid.UUID(value))
+    except (ValueError, AttributeError, TypeError):
+        raise RuntimeError(f"Некорректный {field}: ожидается UUID") from None
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    # The Bearer token must never be replayed to another host via a redirect.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
 class StudioFlowClient:
     def __init__(self, base_url: str, token: str):
         self.base_url = base_url.rstrip("/")
@@ -36,9 +53,11 @@ class StudioFlowClient:
             "Accept": "application/json",
         })
         try:
-            with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+            with _opener.open(request, timeout=TIMEOUT_SECONDS) as response:
                 return json.load(response)
         except urllib.error.HTTPError as error:
+            if error.code in (301, 302, 303, 307, 308):
+                raise RuntimeError("StudioFlow API: перенаправление отклонено") from None
             detail = "недействителен" if error.code in (401, 403) else "недоступен"
             raise RuntimeError(f"StudioFlow API ({error.code}): {detail}") from None
         except urllib.error.URLError as error:
@@ -106,7 +125,8 @@ def make_server(client: StudioFlowClient):
                               pipeline_id=arguments.get("pipeline_id"),
                               limit=arguments.get("limit", 100), offset=arguments.get("offset", 0))
         if name == "studioflow_deal":
-            return client.get("/api/v1/machine/deals/" + arguments["deal_id"])
+            deal_id = _validate_uuid(str(arguments.get("deal_id", "")), "deal_id")
+            return client.get("/api/v1/machine/deals/" + deal_id)
         if name == "studioflow_clients":
             return client.get("/api/v1/machine/clients", search=arguments.get("search"),
                               limit=arguments.get("limit", 100), offset=arguments.get("offset", 0))
@@ -156,6 +176,10 @@ def main():
     token = os.environ.get("STUDIOFLOW_TOKEN", "").strip()
     if not base_url or not token:
         sys.stderr.write("Задайте STUDIOFLOW_URL и STUDIOFLOW_TOKEN\n")
+        raise SystemExit(2)
+    parsed = urllib.parse.urlparse(base_url)
+    if parsed.scheme != "https" and parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+        sys.stderr.write("STUDIOFLOW_URL должен быть HTTPS (HTTP допустим только для localhost)\n")
         raise SystemExit(2)
     client = StudioFlowClient(base_url, token)
     handle = make_server(client)
