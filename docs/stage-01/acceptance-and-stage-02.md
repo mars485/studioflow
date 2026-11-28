@@ -16,12 +16,12 @@
 | Backend-тесты на изолированной PostgreSQL | ✅ | 119 passed (см. ниже) |
 | Frontend-тесты и сборка | ✅ | vitest + tsc/vite build (см. ниже) |
 | Рабочая Twenty, ноутбук, прод-сервисы не затронуты | ✅ | изменений снаружи репозитория нет |
-| Codex-ревью выполнено | ✅ | первый прогон: REQUEST_CHANGES (2 blocker, 5 major); все замечания исправлены (редиректы/HTTPS/UUID в MCP, отзыв токенов при downgrade, single-scope, actor_name, throttle до блокировок, pipelines selectinload, усилены тесты) |
+| Codex-ревью выполнено | ✅ | 5 прогонов: 1-й REQUEST_CHANGES (2 blocker, 5 major), 2-й REQUEST_CHANGES (High/Medium: compose mount, атомарность бюджета, CHECK scopes, устойчивость MCP, USED у лидов, dockerignore), 3-й REQUEST_CHANGES (гонка счётчика, stdin MCP), 5-й **APPROVE**. Исправления в коммитах 3081c3e…15bf1b3 |
 | Токены создаются на стенде оператором | ⏸ осознанно вне этапа | стенд не трогаем без бэкапа и подтверждения |
 
 ## Итоги прогонов
 
-- Backend: `128 passed` — тестовая PostgreSQL 15 (isolated, порт 54329, одноразовая БД), Python 3.12, тот же код, что в `docker-compose.test.yml`.
+- Backend: `128 passed` (Python 3.12, PostgreSQL 15, изолированная одноразовая БД; прогон повторён Codex-агентом на своей одноразовой БД) — тестовая PostgreSQL 15 (isolated, порт 54329, одноразовая БД), Python 3.12, тот же код, что в `docker-compose.test.yml`.
 - Frontend: `npm run test` и `npm run build` — пройдены (см. отчёт задачи).
 - Обновление тестового стенда crm.karpiev.ru **не выполнялось** — по правилам задачи требует бэкапа и подтверждения оператора.
 
