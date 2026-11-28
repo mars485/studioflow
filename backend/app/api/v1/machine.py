@@ -5,6 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import func, or_, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,39 +29,39 @@ def integration_actor_name(token: IntegrationToken) -> str:
 
 
 async def _machine_ip_budget(db: AsyncSession, request: Request) -> AuthThrottle | None:
-    """Locks (or creates) the per-IP fail counter so budget check and spending are atomic."""
+    """Creates (race-free), locks and returns the per-IP fail counter for this request."""
     key = "machine-ip:" + (request.client.host if request.client else "unknown")
+    now = datetime.now(timezone.utc)
+    await db.execute(insert(AuthThrottle).values(key=token_digest(key), attempts=0, window_start=now)
+                     .on_conflict_do_nothing(index_elements=[AuthThrottle.key]))
     row = (await db.execute(select(AuthThrottle).where(AuthThrottle.key == token_digest(key))
         .with_for_update())).scalar()
-    now = datetime.now(timezone.utc)
     if row is not None and row.window_start < now - timedelta(minutes=15):
         row.attempts, row.window_start = 0, now
     return row
 
 
-async def _throttle_machine_ip(db: AsyncSession, request: Request):
-    key = "machine-ip:" + (request.client.host if request.client else "unknown")
-    now = datetime.now(timezone.utc)
-    row = await _machine_ip_budget(db, request)
-    if row is None:
-        row = AuthThrottle(key=token_digest(key), attempts=1, window_start=now)
-        db.add(row)
-        await db.flush()
+async def _spend_machine_budget(db: AsyncSession, budget: AuthThrottle | None, request: Request,
+                                invalid: HTTPException):
+    """Spends one fail attempt and commits audit/budget in the single locked transaction."""
+    if budget is not None:
+        budget.attempts += 1
+        exhausted = budget.attempts > settings.machine_auth_fail_limit
     else:
-        row.attempts += 1
-    attempts = row.attempts
+        exhausted = False
     await db.commit()
-    if attempts > settings.machine_auth_fail_limit:
+    if exhausted:
         raise HTTPException(429, "Слишком много неудачных попыток. Повторите через 15 минут.",
                             headers={"Retry-After": "900"})
+    raise invalid
 
 
 async def machine_token(scope: Literal["leads:create", "crm:read"], request: Request,
                         credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
                         db: AsyncSession = Depends(get_db)) -> IntegrationToken:
     invalid = HTTPException(401, "Машинный токен недействителен", headers={"WWW-Authenticate": "Bearer"})
-    # Lock the per-IP fail budget first: check and spending share one transaction,
-    # and an exhausted budget aborts before any workspace lock or audit write.
+    # One locked transaction covers budget check, audit and spending: an exhausted
+    # budget aborts before any workspace lock, and failures commit atomically.
     budget = await _machine_ip_budget(db, request)
     if budget is not None and budget.attempts > settings.machine_auth_fail_limit:
         await db.commit()
@@ -68,8 +69,7 @@ async def machine_token(scope: Literal["leads:create", "crm:read"], request: Req
                             headers={"Retry-After": "900"})
     secret = credentials.credentials if credentials else ""
     if not secret.startswith(("sf_tok_", "sf_lead_")) or len(secret) > 128:
-        await _throttle_machine_ip(db, request)
-        raise invalid
+        await _spend_machine_budget(db, budget, request, invalid)
     digest = token_digest(secret)
     workspace_id = await db.scalar(select(IntegrationToken.workspace_id).where(
         IntegrationToken.token_hash == digest))
@@ -90,9 +90,8 @@ async def machine_token(scope: Literal["leads:create", "crm:read"], request: Req
                 actor_kind="INTEGRATION", actor_id=token.created_by_user_id,
                 actor_name=integration_actor_name(token), action="AUTH_FAILED", detail={"reason": ("revoked" if token.revoked_at else "expired")
                     if token.revoked_at or token.expires_at <= now else "scope"}))
-            await db.commit()
-    await _throttle_machine_ip(db, request)
-    raise invalid
+        await _spend_machine_budget(db, budget, request, invalid)
+    await _spend_machine_budget(db, budget, request, invalid)
 
 
 async def machine_read_token(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(bearer),

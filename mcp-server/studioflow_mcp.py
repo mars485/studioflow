@@ -192,7 +192,7 @@ def main():
             continue
         try:
             message = json.loads(line)
-        except json.JSONDecodeError:
+        except Exception:  # JSONDecodeError, RecursionError и иные ошибки разбора не завершают процесс
             response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
         else:
             try:
