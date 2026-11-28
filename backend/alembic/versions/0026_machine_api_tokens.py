@@ -13,8 +13,9 @@ def upgrade():
     op.add_column('integration_tokens',
         sa.Column('scopes', JSONB(), nullable=False, server_default='["leads:create"]'))
     # Legacy rows only ever created incoming leads; the check keeps future scopes explicit.
+    # Exactly one scope per token: read and lead quotas must never share a counter.
     op.create_check_constraint('ck_integration_tokens_scopes', 'integration_tokens',
-        "scopes IS NOT NULL AND jsonb_array_length(scopes) > 0 AND scopes::text !~ '[^a-z:_\"\\[\\] ,]'")
+        "scopes IN ('[\"leads:create\"]'::jsonb, '[\"crm:read\"]'::jsonb)")
     op.create_table('integration_token_audit',
         sa.Column('id', UUID(as_uuid=True), primary_key=True),
         sa.Column('workspace_id', UUID(as_uuid=True), sa.ForeignKey('workspaces.id', ondelete='CASCADE'), nullable=False),

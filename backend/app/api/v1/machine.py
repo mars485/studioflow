@@ -4,9 +4,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import selectinload
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.crm import contact_output, lock_workspace
@@ -28,25 +27,28 @@ def integration_actor_name(token: IntegrationToken) -> str:
     return ("Интеграция: " + token.name)[:255]
 
 
-async def _machine_ip_attempts(db: AsyncSession, request: Request) -> int:
+async def _machine_ip_budget(db: AsyncSession, request: Request) -> AuthThrottle | None:
+    """Locks (or creates) the per-IP fail counter so budget check and spending are atomic."""
     key = "machine-ip:" + (request.client.host if request.client else "unknown")
-    row = (await db.execute(select(AuthThrottle.window_start, AuthThrottle.attempts)
-        .where(AuthThrottle.key == token_digest(key)))).first()
-    window_start, attempts = row if row else (None, 0)
-    if window_start is not None and window_start >= datetime.now(timezone.utc) - timedelta(minutes=15):
-        return attempts
-    return 0
+    row = (await db.execute(select(AuthThrottle).where(AuthThrottle.key == token_digest(key))
+        .with_for_update())).scalar()
+    now = datetime.now(timezone.utc)
+    if row is not None and row.window_start < now - timedelta(minutes=15):
+        row.attempts, row.window_start = 0, now
+    return row
 
 
 async def _throttle_machine_ip(db: AsyncSession, request: Request):
     key = "machine-ip:" + (request.client.host if request.client else "unknown")
     now = datetime.now(timezone.utc)
-    statement = insert(AuthThrottle).values(key=token_digest(key), attempts=1, window_start=now)
-    statement = statement.on_conflict_do_update(index_elements=[AuthThrottle.key], set_={
-        "attempts": case((AuthThrottle.window_start < now - timedelta(minutes=15), 1), else_=AuthThrottle.attempts + 1),
-        "window_start": case((AuthThrottle.window_start < now - timedelta(minutes=15), now), else_=AuthThrottle.window_start),
-    }).returning(AuthThrottle.attempts)
-    attempts = await db.scalar(statement)
+    row = await _machine_ip_budget(db, request)
+    if row is None:
+        row = AuthThrottle(key=token_digest(key), attempts=1, window_start=now)
+        db.add(row)
+        await db.flush()
+    else:
+        row.attempts += 1
+    attempts = row.attempts
     await db.commit()
     if attempts > settings.machine_auth_fail_limit:
         raise HTTPException(429, "Слишком много неудачных попыток. Повторите через 15 минут.",
@@ -57,8 +59,11 @@ async def machine_token(scope: Literal["leads:create", "crm:read"], request: Req
                         credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
                         db: AsyncSession = Depends(get_db)) -> IntegrationToken:
     invalid = HTTPException(401, "Машинный токен недействителен", headers={"WWW-Authenticate": "Bearer"})
-    # Exhausted fail budgets are cut off before any locking, audit or DB work.
-    if await _machine_ip_attempts(db, request) > settings.machine_auth_fail_limit:
+    # Lock the per-IP fail budget first: check and spending share one transaction,
+    # and an exhausted budget aborts before any workspace lock or audit write.
+    budget = await _machine_ip_budget(db, request)
+    if budget is not None and budget.attempts > settings.machine_auth_fail_limit:
+        await db.commit()
         raise HTTPException(429, "Слишком много неудачных попыток. Повторите через 15 минут.",
                             headers={"Retry-After": "900"})
     secret = credentials.credentials if credentials else ""

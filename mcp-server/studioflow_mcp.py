@@ -164,6 +164,9 @@ def make_server(client: StudioFlowClient):
             except RuntimeError as error:
                 return {"jsonrpc": "2.0", "id": request_id, "result": {
                     "content": [{"type": "text", "text": str(error)}], "isError": True}}
+            except Exception as error:  # таймаут, некорректный JSON, обрыв соединения — процесс живёт
+                return {"jsonrpc": "2.0", "id": request_id, "result": {
+                    "content": [{"type": "text", "text": "Ошибка запроса к StudioFlow API"}], "isError": True}}
         if request_id is None:
             return None  # уведомление ответа не требует
         return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": "Метод не найден: " + str(method)}}
@@ -192,7 +195,11 @@ def main():
         except json.JSONDecodeError:
             response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
         else:
-            response = handle(message)
+            try:
+                response = handle(message)
+            except Exception:
+                response = {"jsonrpc": "2.0", "id": message.get("id") if isinstance(message, dict) else None,
+                            "error": {"code": -32603, "message": "Internal error"}}
         if response is not None:
             sys.stdout.write(json.dumps(response, ensure_ascii=False) + "\n")
             sys.stdout.flush()

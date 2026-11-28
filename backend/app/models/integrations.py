@@ -9,6 +9,7 @@ from app.core.database import Base
 class IntegrationToken(Base):
     __tablename__ = "integration_tokens"
     __table_args__ = (
+        CheckConstraint("scopes IN ('[\"leads:create\"]'::jsonb, '[\"crm:read\"]'::jsonb)", name="ck_integration_tokens_scopes"),
         UniqueConstraint("workspace_id", "id", name="uq_integration_tokens_workspace_id"),
         UniqueConstraint("token_hash", name="uq_integration_tokens_hash"),
         ForeignKeyConstraint(["workspace_id", "created_by_user_id"], ["workspace_members.workspace_id", "workspace_members.user_id"], name="fk_integration_tokens_issuer", ondelete="CASCADE"),

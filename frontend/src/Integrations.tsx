@@ -23,6 +23,7 @@ function WorkspaceIntegrations({workspaceId, onOpenDeal}: {workspaceId: string; 
   const [days, setDays] = useState('90');
   const [secret, setSecret] = useState('');
   const [readOnly, setReadOnly] = useState(false);
+  const [issued, setIssued] = useState<('leads:create' | 'crm:read')[]>([]);
   useEffect(() => {
     const controller = new AbortController(); setLoading(true); setError(''); setTokens([]); setLeads([]);
     Promise.all([request<Token[]>(`${base}/integration-tokens?limit=50&offset=${tokenOffset}`, 'GET', undefined, controller.signal),
@@ -43,13 +44,13 @@ function WorkspaceIntegrations({workspaceId, onOpenDeal}: {workspaceId: string; 
     event.preventDefault();
     void run(async () => {
       const row = await request<Token & {token: string}>(`${base}/integration-tokens`, 'POST', {name: name.trim(), pipeline_id: pipelineId || null, expires_days: Number(days), scopes: readOnly ? ['crm:read'] : ['leads:create']});
-      setSecret(row.token); setName(''); setReadOnly(false); setTokenOffset(0);
+      setSecret(row.token); setIssued(row.scopes); setName(''); setReadOnly(false); setTokenOffset(0);
     });
   };
   return <>
     <p className="muted">Только сервер сайта или n8n. Не помещайте токен в браузерный JavaScript, URL, Git и публичные логи. Внешние системы автоматически не подключаются. Права автора и доступность воронки проверяются при каждой заявке.</p>
     {secret && <section className="card settingsCard" aria-label="Новый секрет интеграции"><h2>Сохраните токен сейчас</h2>
-      <p>Повторно получить его нельзя. Сферы действия: {readOnly ? 'crm:read — только чтение сделок, клиентов и контактов' : 'leads:create — только создание входящих заявок'}.</p>
+      <p>Повторно получить его нельзя. Сферы действия: {issued.length ? issued.map(scope => scope === 'crm:read' ? 'crm:read — только чтение сделок, клиентов и контактов' : 'leads:create — только создание входящих заявок').join('; ') : 'leads:create — только создание входящих заявок'}.</p>
       <label>Новый API-токен<textarea readOnly value={secret} onFocus={e => e.currentTarget.select()}/></label>
       <button onClick={() => setSecret('')}>Скрыть секрет</button>
     </section>}

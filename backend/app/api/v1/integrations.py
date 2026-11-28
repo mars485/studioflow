@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import current_user, workspace_admin
 from app.api.v1.crm import assign_primary_contact, lock_workspace
-from app.api.v1.machine import machine_token
+from app.api.v1.machine import machine_token, integration_actor_name
 from app.api.v1.schemas import Money, Name, Output
 from app.core.config import settings
 from app.core.database import get_db
@@ -218,6 +218,9 @@ async def incoming_lead(request: Request, response: Response, token: Integration
     db.add(receipt)
     token.hour_count += 1
     token.last_used_at = now
+    db.add(TokenAudit(workspace_id=token.workspace_id, token_id=token.id,
+        actor_kind="INTEGRATION", actor_id=token.created_by_user_id,
+        actor_name=integration_actor_name(token), action="USED", detail={"path": "/api/v1/integrations/leads"}))
     await db.commit()
     await db.refresh(receipt)
     return receipt
